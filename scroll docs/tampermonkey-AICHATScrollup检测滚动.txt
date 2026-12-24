@@ -1,0 +1,1065 @@
+
+  function getScrollableElements() {
+    const all = Array.from(document.querySelectorAll('*'));
+    const scrollables = [];
+  
+    all.forEach(el => {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || el.offsetParent === null) return;
+  
+      const overflowY = style.overflowY;
+      const overflowX = style.overflowX;
+  
+      const canScrollY = (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') && el.scrollHeight > el.clientHeight + 1;
+      const canScrollX = (overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay') && el.scrollWidth > el.clientWidth + 1;
+  
+      if (canScrollY || canScrollX) {
+        scrollables.push(el);
+      }
+    });
+  
+    return scrollables;
+  }
+  
+  function highlightScrollableElements(elements, duration = 5000) {
+    if (!elements || !elements.length) return;
+    const wrappers = [];
+  
+    elements.forEach((el, idx) => {
+      try {
+        const prevOutline = el.style.outline;
+        el.style.outline = '3px dashed rgba(255,0,0,0.85)';
+        wrappers.push({ el, prevOutline });
+  
+        const rect = el.getBoundingClientRect();
+        const badge = document.createElement('div');
+        badge.textContent = `#${idx + 1}`;
+        badge.dataset.__scroll_highlight = '1';
+        Object.assign(badge.style, {
+          position: 'fixed',
+          zIndex: 999999,
+          left: `${Math.max(0, Math.round(rect.left))}px`,
+          top: `${Math.max(0, Math.round(rect.top))}px`,
+          padding: '2px 6px',
+          fontSize: '12px',
+          fontWeight: '700',
+          lineHeight: '1',
+          borderRadius: '4px',
+          background: 'rgba(255,0,0,0.9)',
+          color: '#fff',
+          boxShadow: '0 2px 6px rgba(0,0,0,0.3)'
+        });
+        document.body.appendChild(badge);
+        wrappers.push({ badge });
+      } catch (e) {
+        // ignore per-element errors
+        console.warn('highlight err', e);
+      }
+    });
+  
+    setTimeout(() => {
+      wrappers.forEach(w => {
+        if (w.el) w.el.style.outline = w.prevOutline || '';
+        if (w.badge && w.badge.parentNode) w.badge.parentNode.removeChild(w.badge);
+      });
+      document.querySelectorAll('[data__scroll_highlight], [data-__scroll_highlight], [data\\__scroll_highlight]').forEach(n => n.remove());
+    }, duration);
+  }
+  
+  function findScrollContainer() {
+    const platform = detectPlatform();
+    STATE.currentPlatform = platform;
+    const selector = CONFIG.platforms[platform]?.container;
+    let container = null;
+    if (STATE.scrollContainer) {
+        try {
+          if (document.contains(STATE.scrollContainer)) {
+            return STATE.scrollContainer;
+          } else {
+            STATE.scrollContainer = null;
+          }
+        } catch (e) {
+          STATE.scrollContainer = null;
+        }
+      }
+    try {
+      if (platform === 'generic') {
+        container = document.scrollingElement || document.documentElement;
+      } else if (!selector) {
+        console.warn('[findScrollContainer] 未在 CONFIG 中找到 selector，回退到 scanning。');
+      } else if (platform === 'deepseek' || platform === 'tongyi') {
+        const nodes = document.querySelectorAll(selector);
+        if (nodes && nodes.length) {
+          if (platform === 'deepseek') {
+            container = nodes[2] || nodes[nodes.length - 1];
+          } else { // tongyi
+            container = nodes[1] || nodes[0];
+          }
+        }
+      } else {
+        container = document.querySelector(selector);
+      }
+    } catch (err) {
+      console.error('[findScrollContainer] selector 查询出错：', err);
+    }
+  
+    if (!container) {
+    if (STATE.autoScanDeclined) {
+        console.warn('[findScrollContainer] 用户之前已拒绝自动扫描，跳过弹窗。');
+        return null;
+    }
+    
+      if (STATE.autoScanTimer) {
+        console.warn('[findScrollContainer] 已安排延迟弹窗，等待 5s 后提示。');
+        return null;
+      }
+      const msg = `未找到预期的滚动容器（platform=${platform}, selector=${selector}）。页面可能需要更多时间加载，脚本将在 5 秒后提示你是否自动扫描并尝试使用第 2 个可滚动元素。点击 确定 继续；点击 取消 则取消自动扫描并不再提示。`;
+
+      
+      STATE.autoScanTimer = setTimeout(() => {
+        STATE.autoScanTimer = null;   
+        STATE.autoScanPrompted = true;
+    
+        const useAuto = window.confirm(msg);
+        STATE.autoScanDeclined = !useAuto;
+    
+        if (!useAuto) {
+          alert('已取消自动扫描。若需帮助请联系开发者或手动选择容器。');
+          return;
+        }
+        const scrollables = getScrollableElements();
+        if (!scrollables.length) {
+          alert('扫描结果：未发现任何可滚动元素。请稍后重试或联系开发者。');
+          console.warn('[findScrollContainer] 扫描到 0 个可滚动元素。');
+          return;
+        }
+    
+        highlightScrollableElements(scrollables, 7000);
+        const chosen = scrollables[1] || scrollables[0];
+        STATE.scrollContainer = chosen;
+        console.info('[findScrollContainer] 自动回退选择的滚动容器：', chosen);
+        console.info('[findScrollContainer] class 字符串：', chosen.className || '[no-class]');
+        console.info('[findScrollContainer] classList：', Array.from(chosen.classList || []));
+      }, 5000);
+      return null;
+    }
+    if (STATE.autoScanTimer) {
+        clearTimeout(STATE.autoScanTimer);
+        STATE.autoScanTimer = null;
+      }
+      
+    return container;
+  }
+  
+    /** Handles the main scroll button click */
+    function handleScrollClick() {
+        if (!STATE.scrollContainer) return;
+        const isNearTop = STATE.scrollContainer.scrollTop < 100;
+        STATE.scrollContainer.scrollTo({
+            top: isNearTop ? STATE.scrollContainer.scrollHeight : 0,
+            behavior: 'smooth'
+        });
+    }
+
+    function updateIcons() {
+        const iconSet = CONFIG.iconSets[STATE.settings.iconSet] || CONFIG.iconSets.minimal;
+
+        const settingsBtn = document.getElementById('enh-nav-settings-btn');
+        if (settingsBtn) settingsBtn.textContent = iconSet.settings;
+
+        const sectionBtn = document.getElementById('enh-nav-section-btn');
+        if (sectionBtn) sectionBtn.textContent = iconSet.section;
+
+        const autoscrollBtn = document.getElementById('enh-nav-autoscroll-btn');
+        if (autoscrollBtn) autoscrollBtn.textContent = iconSet.autoscroll;
+
+        updateScrollArrow();
+    }
+
+
+    function updateScrollArrow() {
+        if (!STATE.scrollContainer) return;
+
+        const arrowEl = document.getElementById('enh-nav-scroll-arrow');
+        const iconSet = CONFIG.iconSets[STATE.settings.iconSet] || CONFIG.iconSets.minimal;
+
+        const isNearTop = STATE.scrollContainer.scrollTop < 100;
+        if (arrowEl) arrowEl.textContent = isNearTop ? iconSet.scrollBottom : iconSet.scrollTop;
+    }
+
+
+    /** Toggles Auto-Scroll */
+    function toggleAutoScroll() {
+        STATE.isAutoScrolling = !STATE.isAutoScrolling;
+        const btn = document.getElementById('enh-nav-autoscroll-btn');
+        if (btn) btn.classList.toggle('active', STATE.isAutoScrolling);
+
+        if (STATE.isAutoScrolling) {
+            STATE.autoScrollInterval = setInterval(() => {
+                if (!STATE.scrollContainer) return;
+                const atBottom = STATE.scrollContainer.scrollTop + STATE.scrollContainer.clientHeight >= STATE.scrollContainer.scrollHeight - 2;
+                if (atBottom) {
+                    toggleAutoScroll(); // Stop scrolling
+                } else {
+                    const scrollAmount = Math.max(1, STATE.settings.scrollSpeed / 5);
+                    STATE.scrollContainer.scrollBy(0, scrollAmount);
+                }
+            }, 20);
+        } else {
+            clearInterval(STATE.autoScrollInterval);
+        }
+        updateUIText(); // Update title
+    }
+
+    /** Applies the selected button position */
+    function applyButtonPosition(position) {
+        const container = document.getElementById('enh-nav-container');
+        const hoverArea = document.getElementById('enh-nav-hover-area');
+
+        if (!container || !hoverArea) return;
+
+        container.classList.remove(
+            'enh-nav-pos-bottom-right',
+            'enh-nav-pos-top-right',
+            'enh-nav-pos-middle-right'
+        );
+
+        hoverArea.classList.remove(
+            'enh-nav-pos-bottom-right',
+            'enh-nav-pos-top-right',
+            'enh-nav-pos-middle-right'
+        );
+
+        container.classList.add(`enh-nav-pos-${position}`);
+        hoverArea.classList.add(`enh-nav-pos-${position}`);
+
+        updatePanelPositions(position);
+    }
+
+    /** Updates panel positions based on button position */
+    function updatePanelPositions(position) {
+        const panels = document.querySelectorAll('.enh-nav-panel');
+
+        panels.forEach(panel => {
+            panel.classList.remove(
+                'enh-nav-pos-bottom-right',
+                'enh-nav-pos-top-right',
+                'enh-nav-pos-middle-right'
+            );
+
+            panel.classList.add(`enh-nav-pos-${position}`);
+        });
+    }
+
+    /** Updates the UI text based on the current language without reloading */
+    function updateUIText() {
+        const lang = STATE.settings.language;
+        const translations = CONFIG.i18n[lang];
+
+        document.querySelectorAll('[data-i18n-key]').forEach(el => {
+            const key = el.dataset.i18nKey;
+            const prop = el.dataset.i18nProp || 'textContent';
+            if (translations[key]) el[prop] = translations[key];
+        });
+
+        // fix theme style lang not change
+        const themeSelect = document.getElementById('enh-nav-theme-style');
+        if (themeSelect) {
+            Array.from(themeSelect.options).forEach(option => {
+                const themeId = option.value;
+                const theme = CONFIG.themes[themeId];
+                if (theme) {
+                    option.textContent = theme.name[lang] || theme.name.en;
+                }
+            });
+        }
+
+        const autoScrollBtn = document.getElementById('enh-nav-autoscroll-btn');
+        if (autoScrollBtn) autoScrollBtn.title = STATE.isAutoScrolling ? translations.pauseAutoScroll : translations.autoScroll;
+
+        const mainBtn = document.getElementById('enh-nav-main-btn');
+        if (mainBtn && STATE.scrollContainer) {
+            const isNearTop = STATE.scrollContainer.scrollTop < 100;
+            mainBtn.title = isNearTop ? translations.scrollToBottom : translations.scrollToTop;
+        }
+
+        // Update speed value text
+        const speedValueEl = document.getElementById('enh-nav-speed-value');
+        if (speedValueEl) {
+            speedValueEl.textContent = translations.speedValue(STATE.settings.scrollSpeed);
+        }
+    }
+
+
+    // --- 3. UI CREATION & UPDATES --- //
+
+    /** Injects all CSS into the page */
+    function injectStyles() {
+        const theme = CONFIG.themes[STATE.settings.themeStyle] || CONFIG.themes.minimal;
+
+        GM_addStyle(`
+        :root {
+    --enh-nav-theme: ${STATE.settings.themeColor};
+    --enh-nav-bg: ${theme.bgColor};
+    --enh-nav-hover: ${theme.hoverColor};
+    --enh-nav-active: ${theme.activeColor};
+    --enh-nav-text: ${theme.textColor};
+    --enh-nav-shadow: ${theme.shadow};
+    --enh-nav-panel-bg: ${theme.panelBg};
+    --enh-nav-panel-border: ${theme.panelBorder};
+    --enh-nav-select: ${theme.selectColor};
+}
+
+#enh-nav-container {
+    position: fixed;
+    right: 15px;
+    bottom: 15px;
+    z-index: 99999;
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    transition: opacity 0.3s ease;
+}
+
+#enh-nav-container.hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+#enh-nav-container:hover,
+#enh-nav-container.always-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+#enh-nav-hover-area {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    width: 60px;
+    height: 60px;
+    z-index: 99998;
+}
+
+.enh-nav-btn {
+    background: var(--enh-nav-bg);
+    color: var(--enh-nav-text);
+    border-radius: 50%;
+    width: 48px;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    cursor: pointer;
+    border: none;
+    box-shadow: var(--enh-nav-shadow);
+    transition: all 0.3s ease;
+    user-select: none;
+}
+
+.enh-nav-btn:hover {
+    transform: scale(1.1);
+    background: var(--enh-nav-hover);
+}
+
+.enh-nav-btn.active {
+    background: var(--enh-nav-active);
+}
+
+#enh-nav-main-btn {
+    position: relative;
+    font-weight: bold;
+}
+
+#enh-nav-progress-circle {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    transform: rotate(-90deg);
+}
+
+#enh-nav-progress-circle-bar {
+    stroke: var(--enh-nav-theme);
+    stroke-width: 4;
+    fill: transparent;
+    transition: stroke-dashoffset 0.1s linear;
+}
+
+#enh-nav-progress-text {
+    font-size: 12px;
+    font-weight: bold;
+    color: var(--enh-nav-text);
+}
+
+#enh-nav-menu {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-bottom: 10px;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transform-origin: bottom center;
+    transform: scale(0.8) translateY(20px);
+    opacity: 0;
+    pointer-events: none;
+}
+
+#enh-nav-container:hover #enh-nav-menu {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.enh-nav-menu-btn {
+    width: 40px;
+    height: 40px;
+    font-size: 16px;
+    margin-top: 10px;
+}
+
+.enh-nav-panel {
+    position: fixed;
+    right: 80px;
+    bottom: 15px;
+    width: 180px;
+    background: var(--enh-nav-panel-bg);
+    color: var(--enh-nav-text);
+    border-radius: 16px;
+    padding: 12px;
+    box-shadow: var(--enh-nav-shadow);
+    border: var(--enh-nav-panel-border);
+    opacity: 0;
+    transform: translateX(20px);
+    transition: all 0.3s ease;
+    pointer-events: none;
+    z-index: 99998;
+    backdrop-filter: blur(10px);
+}
+
+.enh-nav-panel.visible {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+}
+
+.enh-nav-panel h3 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    border-bottom: 1px solid rgba(255,255,255,0.2);
+    padding-bottom: 10px;
+    text-align: center;
+}
+
+.enh-nav-panel .close-btn {
+    position: absolute;
+    top: 15px;
+    right: 15px;
+    cursor: pointer;
+    font-size: 16px;
+    opacity: 0.7;
+    transition: all 0.2s;
+}
+
+.enh-nav-panel .close-btn:hover {
+    opacity: 1;
+    transform: scale(1.1);
+}
+
+.enh-nav-setting-row {
+    margin-bottom: 5px;
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+
+.enh-nav-setting-row label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    width: 100%;
+}
+
+.enh-nav-panel input[type=checkbox] {
+    transform: scale(1.2);
+    accent-color: var(--enh-nav-theme);
+}
+
+.enh-nav-panel input[type=color] {
+    width: 40px;
+    height: 25px;
+    border: none;
+    background: none;
+    padding: 0;
+    cursor: pointer;
+}
+
+.enh-nav-panel input[type=range] {
+    width: 100%;
+    margin-top: 5px;
+    accent-color: var(--enh-nav-theme);
+}
+
+.enh-nav-panel select {
+    background: var(--enh-nav-select);
+    color: var(--enh-nav-text);
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 8px;
+    padding: 5px 10px;
+    cursor: pointer;
+}
+
+#enh-nav-section-panel {
+    width: 350px;
+    height: 500px;
+    max-height: 70vh;
+    right: 90px;
+    transform: translateX(30px) scale(0.95);
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+#enh-nav-section-panel.visible {
+    transform: translateX(0) scale(1);
+}
+
+#enh-nav-section-panel ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    max-height: calc(100% - 60px);
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+#enh-nav-section-panel ul::-webkit-scrollbar {
+    width: 8px;
+}
+
+#enh-nav-section-panel ul::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+}
+
+#enh-nav-section-panel ul::-webkit-scrollbar-thumb {
+    background: var(--enh-nav-theme);
+    border-radius: 4px;
+}
+
+#enh-nav-section-panel ul::-webkit-scrollbar-thumb:hover {
+    background: var(--enh-nav-active);
+}
+
+#enh-nav-section-panel li {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 12px 15px;
+    cursor: pointer;
+    border-radius: 10px;
+    font-size: 14px;
+    margin-bottom: 8px;
+    transition: all 0.3s ease;
+    background: rgba(255,255,255,0.05);
+    opacity: 0;
+    transform: translateY(10px);
+    transition-delay: calc(var(--index, 0) * 0.05s);
+}
+
+#enh-nav-section-panel.visible li {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+#enh-nav-section-panel li:hover {
+    background-color: var(--enh-nav-theme);
+    color: white;
+    transform: translateX(5px) translateY(0);
+}
+
+#enh-nav-section-panel li[data-i18n-key="noHeadings"] {
+    text-align: center;
+    padding: 30px;
+    font-size: 16px;
+    opacity: 0.7;
+    white-space: normal;
+    transform: none;
+}
+
+.theme-preview {
+    display: inline-block;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    margin-right: 8px;
+    vertical-align: middle;
+}
+
+.speed-container {
+    display: flex;
+    flex-direction: column;
+    margin-top: 5px;
+}
+
+/* 位置样式 */
+#enh-nav-container.enh-nav-pos-bottom-right {
+    right: 15px;
+    bottom: 15px;
+    top: auto;
+    transform: none;
+}
+
+#enh-nav-container.enh-nav-pos-top-right {
+    right: 15px;
+    top: 15px;
+    bottom: auto;
+    transform: none;
+}
+
+#enh-nav-container.enh-nav-pos-middle-right {
+    right: 15px;
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+}
+
+/* 菜单方向 */
+#enh-nav-container.enh-nav-pos-bottom-right #enh-nav-menu {
+    flex-direction: column;
+    margin-bottom: 10px;
+    margin-top: 0;
+}
+
+#enh-nav-container.enh-nav-pos-top-right #enh-nav-menu,
+#enh-nav-container.enh-nav-pos-middle-right #enh-nav-menu {
+    flex-direction: column-reverse;
+    margin-bottom: 0;
+    margin-top: 10px;
+}
+
+#enh-nav-container.enh-nav-pos-top-right:hover #enh-nav-menu,
+#enh-nav-container.enh-nav-pos-middle-right:hover #enh-nav-menu {
+    transform: scale(1) translateY(0);
+}
+
+/* 面板位置 */
+#enh-nav-container.enh-nav-pos-bottom-right .enh-nav-panel {
+    bottom: 15px;
+    top: auto;
+}
+
+#enh-nav-container.enh-nav-pos-top-right .enh-nav-panel {
+    top: 15px;
+    bottom: auto;
+}
+
+#enh-nav-container.enh-nav-pos-middle-right .enh-nav-panel {
+    top: 50%;
+    bottom: auto;
+    transform: translateX(20px) translateY(-50%);
+}
+
+#enh-nav-container.enh-nav-pos-middle-right .enh-nav-panel.visible {
+    transform: translateX(0) translateY(-50%);
+}
+
+/* 悬停区域位置 */
+#enh-nav-hover-area.enh-nav-pos-bottom-right {
+    right: 0;
+    bottom: 0;
+    top: auto;
+}
+
+#enh-nav-hover-area.enh-nav-pos-top-right {
+    right: 0;
+    top: 0;
+    bottom: auto;
+}
+
+#enh-nav-hover-area.enh-nav-pos-middle-right {
+    right: 0;
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+}
+/* 按钮位置样式*/
+#enh-nav-container.enh-nav-pos-bottom-right {
+    right: 15px;
+    bottom: 15px;
+    top: auto;
+    transform: none;
+}
+
+#enh-nav-container.enh-nav-pos-top-right {
+    right: 15px;
+    top: 15px;
+    bottom: auto;
+    transform: none;
+}
+
+#enh-nav-container.enh-nav-pos-middle-right {
+    right: 15px;
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+}
+
+/* 调整菜单方向 */
+#enh-nav-container.enh-nav-pos-bottom-right #enh-nav-menu {
+    flex-direction: column;
+    margin-bottom: 10px;
+    margin-top: 0;
+}
+
+#enh-nav-container.enh-nav-pos-top-right #enh-nav-menu {
+    flex-direction: column;
+    margin-bottom: 10px;
+    margin-top: 0;
+}
+
+#enh-nav-container.enh-nav-pos-middle-right #enh-nav-menu {
+    flex-direction: column;
+    margin-bottom: 10px;
+    margin-top: 0;
+}
+
+/* 调整面板位置 */
+#enh-nav-container.enh-nav-pos-bottom-right .enh-nav-panel {
+    right: 80px;
+    bottom: 15px;
+    top: auto;
+}
+
+#enh-nav-container.enh-nav-pos-top-right .enh-nav-panel {
+    right: 80px;
+    top: 80px; /* 在按钮下方 */
+    bottom: auto;
+}
+
+#enh-nav-container.enh-nav-pos-middle-right .enh-nav-panel {
+    right: 80px;
+    top: calc(50% + 40px); /* 在按钮下方 */
+    bottom: auto;
+    transform: translateX(20px) translateY(-50%);
+}
+
+#enh-nav-container.enh-nav-pos-middle-right .enh-nav-panel.visible {
+    transform: translateX(0) translateY(-50%);
+}
+
+/* 确保面板在正确位置 */
+.enh-nav-panel {
+    transform: translateX(20px);
+}
+
+.enh-nav-panel.visible {
+    transform: translateX(0);
+}
+
+/* 调整悬停区域位置 */
+#enh-nav-hover-area.enh-nav-pos-bottom-right {
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: 80px;
+    height: 80px;
+}
+
+#enh-nav-hover-area.enh-nav-pos-top-right {
+    right: 0;
+    top: 0;
+    bottom: auto;
+    width: 80px;
+    height: 80px;
+}
+
+#enh-nav-hover-area.enh-nav-pos-middle-right {
+    right: 0;
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+    width: 80px;
+    height: 80px;
+}
+
+        `);
+    }
+
+    /** Creates the main UI elements */
+    function createUI() {
+        const container = document.createElement('div');
+        container.id = 'enh-nav-container';
+
+        if (!STATE.settings.alwaysShowButtons) {
+            container.classList.add('hidden');
+        } else {
+            container.classList.add('always-visible');
+        }
+
+        const hoverArea = document.createElement('div');
+        hoverArea.id = 'enh-nav-hover-area';
+        hoverArea.classList.add(`enh-nav-pos-${STATE.settings.buttonPosition || 'bottom-right'}`);
+        document.body.appendChild(hoverArea);
+
+        const progressRadius = 22;
+        const progressCircumference = 2 * Math.PI * progressRadius;
+
+        container.innerHTML = `
+            <!-- Menu Buttons (appear on hover) -->
+            <div id="enh-nav-menu">
+                <button id="enh-nav-settings-btn" class="enh-nav-btn enh-nav-menu-btn" title="Settings" data-i18n-prop="title" data-i18n-key="settings">⚙️</button>
+                <button id="enh-nav-section-btn" class="enh-nav-btn enh-nav-menu-btn" title="Section Nav" data-i18n-prop="title" data-i18n-key="sectionNav">📄</button>
+                <button id="enh-nav-autoscroll-btn" class="enh-nav-btn enh-nav-menu-btn" title="Auto-Scroll" data-i18n-prop="title" data-i18n-key="autoScroll">⏯️</button>
+            </div>
+
+            <!-- Main Scroll Button -->
+            <button id="enh-nav-main-btn" class="enh-nav-btn" title="Scroll to Bottom">
+                <span id="enh-nav-scroll-arrow">⬇️</span>
+                <span id="enh-nav-progress-text">0%</span>
+                <svg id="enh-nav-progress-circle" width="48" height="48">
+                    <circle id="enh-nav-progress-circle-bar" r="${progressRadius}" cx="24" cy="24" stroke-dasharray="${progressCircumference}" stroke-dashoffset="${progressCircumference}"></circle>
+                </svg>
+            </button>
+
+            <!-- Settings Panel -->
+            <div id="enh-nav-settings-panel" class="enh-nav-panel" enh-nav-pos-${STATE.settings.buttonPosition || 'bottom-right'}">
+                <span class="close-btn">✖️</span>
+                <h3 data-i18n-key="settingsTitle">Script Settings</h3>
+                <div class="enh-nav-setting-row">
+                    <label><span data-i18n-key="language">Language</span>
+                        <select id="enh-nav-lang-select">
+                            <option value="en">English</option>
+                            <option value="zh">中文</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="enh-nav-setting-row">
+                    <label><span data-i18n-key="themeStyle">Theme Style</span>
+                    <select id="enh-nav-theme-style">
+                    ${Object.entries(CONFIG.themes).map(([id, theme]) =>
+            `<option value="${id}">${theme.name[STATE.settings.language] || theme.name.en}</option>`
+        ).join('')}
+                    </select>
+                    </label>
+                </div>
+                <div class="enh-nav-setting-row">
+                    <label><span data-i18n-key="iconSet">Icon Style</span>
+                        <select id="enh-nav-icon-set">
+                            <option value="minimal" data-i18n-key="iconSetMinimal">Minimal</option>
+                            <option value="colorful" data-i18n-key="iconSetColorful">Colorful</option>
+                            <option value="tech" data-i18n-key="iconSetTech">Tech</option>
+                            <option value="forest" data-i18n-key="iconSetForest">Forest</option>
+                            <option value="anime" data-i18n-key="iconSetAnime">Anime</option>
+                            <option value="space" data-i18n-key="iconSetSpace">Space</option>
+                            <option value="sunset" data-i18n-key="iconSetSunset">Sunset</option>
+                            <option value="ocean" data-i18n-key="iconSetOcean">Ocean</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="enh-nav-setting-row">
+                    <label><span data-i18n-key="themeColor">Theme Color</span><input type="color" id="enh-nav-theme-color"></label>
+                </div>
+                <div class="enh-nav-setting-row">
+                     <label><span data-i18n-key="scrollSpeed">Scroll Speed</span> <span id="enh-nav-speed-value"></span></label>
+                     <div class="speed-container">
+                         <input type="range" id="enh-nav-scroll-speed" min="1" max="10" step="1">
+                     </div>
+                </div>
+            <div class="enh-nav-setting-row">
+                <strong data-i18n-key="showHideButtons">Show/Hide Buttons</strong>
+            </div>
+            <div class="enh-nav-setting-row">
+                <label><span data-i18n-key="showAutoScrollButton">Auto-Scroll</span><input type="checkbox" id="enh-nav-toggle-autoscroll"></label>
+            </div>
+            <div class="enh-nav-setting-row">
+                <label><span data-i18n-key="showSectionNavButton">Section Nav</span><input type="checkbox" id="enh-nav-toggle-section"></label>
+            </div>
+            <div class="enh-nav-setting-row">
+                <label><span data-i18n-key="showProgressIndicator">Show Progress Indicator</span><input type="checkbox" id="enh-nav-toggle-progress"></label>
+            </div>
+            <div class="enh-nav-setting-row">
+                <label><span data-i18n-key="alwaysShowButtons">Always Show Buttons</span><input type="checkbox" id="enh-nav-toggle-always-show"></label>
+            </div>
+            <div class="enh-nav-setting-row">
+            <label><span data-i18n-key="buttonPosition">Button Position</span>
+                <select id="enh-nav-button-position">
+                    <option value="bottom-right" data-i18n-key="positionBottomRight">Bottom Right</option>
+                    <option value="top-right" data-i18n-key="positionTopRight">Top Right</option>
+                    <option value="middle-right" data-i18n-key="positionMiddleRight">Middle Right</option>
+                </select>
+            </label>
+            </div>
+            </div>
+
+            <!-- Section Nav Panel -->
+            <div id="enh-nav-section-panel" class="enh-nav-panel" enh-nav-pos-${STATE.settings.buttonPosition || 'bottom-right'}">
+                 <span class="close-btn">✖️</span>
+                 <h3 data-i18n-key="navTitle">Page Navigation</h3>
+                 <ul id="enh-nav-section-list"></ul>
+            </div>
+        `;
+        document.body.appendChild(container);
+
+        // Apply initial visibility from settings
+        document.getElementById('enh-nav-autoscroll-btn').style.display = STATE.settings.showAutoScrollBtn ? 'flex' : 'none';
+        document.getElementById('enh-nav-section-btn').style.display = STATE.settings.showSectionNavBtn ? 'flex' : 'none';
+
+        // Apply initial progress indicator setting
+        updateProgressIndicatorVisibility();
+    }
+
+    /** Updates the circular progress bar and scroll direction arrow */
+    function updateScrollState() {
+        if (!STATE.scrollContainer) return;
+        const { scrollTop, scrollHeight, clientHeight } = STATE.scrollContainer;
+        const scrollableHeight = scrollHeight - clientHeight;
+
+        const arrowEl = document.getElementById('enh-nav-scroll-arrow');
+        const textEl = document.getElementById('enh-nav-progress-text');
+        const circleBar = document.getElementById('enh-nav-progress-circle-bar');
+
+        if (scrollableHeight <= 0) {
+            if (arrowEl) arrowEl.style.display = 'block';
+            if (textEl) textEl.style.display = 'none';
+            if (arrowEl) arrowEl.textContent = '↕️';
+            return;
+        }
+
+        const percent = Math.min(Math.round((scrollTop / scrollableHeight) * 100), 100);
+        const isNearTop = scrollTop < 100;
+        const isNearBottom = scrollTop > scrollableHeight - 100;
+
+        // Show arrow or percentage based on settings
+        const showProgress = STATE.settings.showProgressIndicator;
+
+        if (isNearTop || isNearBottom || !showProgress) {
+            if (arrowEl) arrowEl.style.display = 'block';
+            if (textEl) textEl.style.display = 'none';
+            if (arrowEl) arrowEl.textContent = isNearTop ? '⬇️' : '⬆️';
+        } else {
+            if (arrowEl) arrowEl.style.display = 'none';
+            if (textEl) textEl.style.display = 'block';
+            if (textEl) textEl.textContent = `${percent}%`;
+        }
+
+        // Update progress circle
+        if (circleBar) {
+            const radius = circleBar.r.baseVal.value;
+            const circumference = 2 * Math.PI * radius;
+            const offset = circumference - (percent / 100) * circumference;
+            circleBar.style.strokeDashoffset = offset;
+        }
+
+        // Update main button title for accessibility
+        updateScrollArrow();
+        updateUIText();
+    }
+
+    /** Updates progress indicator visibility based on setting */
+    function updateProgressIndicatorVisibility() {
+        const textEl = document.getElementById('enh-nav-progress-text');
+        const circleBar = document.getElementById('enh-nav-progress-circle-bar');
+        const showProgress = STATE.settings.showProgressIndicator;
+
+        if (textEl && circleBar) {
+            textEl.style.display = showProgress ? 'block' : 'none';
+            circleBar.style.display = showProgress ? 'block' : 'none';
+        }
+        updateScrollState(); // Refresh the display
+    }
+
+    /** Populates the section navigation panel */
+    function updateSectionNav() {
+        const list = document.getElementById('enh-nav-section-list');
+        const headings = document.querySelectorAll('h1, h2, h3, h4, h5, h6'); // 包含所有标题级别
+
+        list.innerHTML = '';
+
+        const unwantedTexts = [
+            '脚本设置', 'Script Settings',
+            '页面导航', 'Section Navigation',
+            'Upgrade to SuperGrok',
+            'Chat history', 'Chats', 'You said:', 'ChatGPT said:',
+            '导航', 'Navigate',
+            '设置', 'Settings'
+        ];
+
+        if (headings.length === 0) {
+            list.innerHTML = `<li data-i18n-key="noHeadings" style="opacity: 0.6; text-align: center; padding: 30px;">
+            ${CONFIG.i18n[STATE.settings.language].noHeadings}
+        </li>`;
+            return;
+        }
+
+        let hasValidHeadings = false;
+        let index = 0;
+        headings.forEach(h => {
+            const text = h.textContent.trim();
+            const id = h.id || h.textContent.toLowerCase().replace(/\s+/g, '-');
+
+            if (text === '' || unwantedTexts.includes(text)) return;
+
+            hasValidHeadings = true;
+
+            const item = document.createElement('li');
+            item.textContent = text;
+
+            const level = parseInt(h.tagName.substring(1));
+            item.style.paddingLeft = `${(level - 1) * 15 + 15}px`;
+            item.style.fontSize = `${18 - level * 2}px`;
+            item.style.fontWeight = level <= 2 ? 'bold' : 'normal';
+
+            item.style.setProperty('--index', index);
+            index++;
+            item.addEventListener('mouseenter', () => {
+                h.style.transition = 'background-color 0.2s';
+                h.style.backgroundColor = 'var(--enh-nav-theme)';
+            });
+
+            item.addEventListener('mouseleave', () => {
+                setTimeout(() => {
+                    h.style.backgroundColor = '';
+                }, 200);
+            });
+
+            item.onclick = () => {
+                const element = document.getElementById(id) || h;
+                element.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start'
+                });
+
+                const originalBg = element.style.backgroundColor;
+                element.style.backgroundColor = 'var(--enh-nav-theme)';
+                element.style.transition = 'background-color 0.3s';
+            };
+
+            list.appendChild(item);
+        });
+
+        if (!hasValidHeadings) {
+            list.innerHTML = `<li data-i18n-key="noHeadings" style="opacity: 0.6; text-align: center; padding: 30px;">
+            ${CONFIG.i18n[STATE.settings.language].noHeadings}
+        </li>`;
+        }
+    }
+    /** Toggles the visibility of a panel */
+    function togglePanel(panelId, forceState) {
+        const panel = document.getElementById(panelId);
+        if (!panel) return;
+        // Hide other panels
+        // document.querySelectorAll('.enh-nav-panel').forEach(p => {
+        //     if (p.id !== panelId) p.classList.remove('visible');
+        // });
+        const isVisible = panel.classList.toggle('visible', forceState);
+        // Toggle current panel
+        // If we are opening the section nav, refresh its content
+        if (isVisible && panelId === 'enh-nav-section-panel') {
+            updateSectionNav();
+        }
+    }
+
+    /** Applies the selected theme style */
+    function applyThemeStyle(themeId) {
+        STATE.settings.themeStyle = themeId;
+        GM_setValue('themeStyle', themeId);
+        injectStyles(); // Re-inject styles with the new theme
+    }

@@ -210,7 +210,7 @@ const CONFIG = {
             mdLabelUser:'🙋 用户输入', mdLabelAI:'🤖 AI 输出', mdLabelThink:'💭 思考过程',
             userTocMax:'目录对话分割上限', lazyTopLabel:'懒加载历史迭代跳顶',
             toastMdSaved:'已开始下载 Markdown（{n} 字符）', toastMdSavedPlain:'未能解析为 Markdown，已按纯文本下载',
-            toastMdLoading:'正在加载完整对话（{i}/{n}）…', toastMdLoadingHistory:'正在加载完整历史…', toastMdPartial:'已开始下载 Markdown，但有 {n} 轮内容未能加载', toastMdIncomplete:'已开始下载 Markdown，但历史可能未完全加载', toastMdCancelled:'已取消导出 Markdown', exportCancel:'点击取消', exportCancelTitle:'取消 Markdown 导出',
+            toastMdLoading:'正在加载完整对话（{i}/{n}）…', toastMdLoadingRetry:'正在补抓未加载的轮次（{i}/{n}）…', toastMdNative:'正在尝试站点自带的「复制为 Markdown」…', toastMdLoadingHistory:'正在加载完整历史…', toastMdPartial:'已开始下载 Markdown，但有 {n} 轮内容未能加载', toastMdIncomplete:'已开始下载 Markdown，但历史可能未完全加载', toastMdCancelled:'已取消导出 Markdown', exportCancel:'点击取消', exportCancelTitle:'取消 Markdown 导出',
             toastMdCopied:'已复制 Markdown（{n} 字符）',
             positionFree:'自定义拖放', dragHint:'拖动主按钮到任意位置，松手即保存',
             themeAuto:'自动（跟随站点深浅）',
@@ -279,7 +279,7 @@ const CONFIG = {
             mdLabelUser:'🙋 User', mdLabelAI:'🤖 AI', mdLabelThink:'💭 Thinking',
             userTocMax:'Max user-turn rows in section nav', lazyTopLabel:'Iterative true-top on lazy-load sites',
             toastMdSaved:'Markdown download started ({n} chars)', toastMdSavedPlain:'Could not parse as Markdown, downloaded as plain text',
-            toastMdLoading:'Loading full conversation ({i}/{n})…', toastMdLoadingHistory:'Loading full history…', toastMdPartial:'Markdown download started, but {n} turns could not be loaded', toastMdIncomplete:'Markdown download started, but history may be incomplete', toastMdCancelled:'Markdown export cancelled', exportCancel:'Click to cancel', exportCancelTitle:'Cancel Markdown export',
+            toastMdLoading:'Loading full conversation ({i}/{n})…', toastMdLoadingRetry:'Loading missing turns ({i}/{n})…', toastMdNative:'Trying the site\'s built-in "Copy as Markdown"…', toastMdLoadingHistory:'Loading full history…', toastMdPartial:'Markdown download started, but {n} turns could not be loaded', toastMdIncomplete:'Markdown download started, but history may be incomplete', toastMdCancelled:'Markdown export cancelled', exportCancel:'Click to cancel', exportCancelTitle:'Cancel Markdown export',
             toastMdCopied:'Markdown copied ({n} chars)',
             positionFree:'Custom (drag)', dragHint:'Drag the main button anywhere — position is saved on release',
             themeAuto:'Auto (follow site)',
@@ -733,14 +733,16 @@ function findScrollContainer(){
     if(ready.length)return pickBest(ready);
     return pool[0];
 }
-/* 容器切换统一处理：复位运行态 → 重绑滚动 → 恢复位置 → 同步上一问与目录面板 */
+/* 容器切换统一处理：复位运行态 → 重绑滚动 → 恢复位置 → 同步上一问与目录面板。
+   必须先 restore 再 updateScrollState：updateScrollState 会触发 saveScrollPosition，
+   新容器初始位置（通常 0）若先落盘会把已有阅读记录覆盖、随后 restore 读到 0 直接放弃 */
 function switchScrollContainer(el,force){
     if(!force&&(!el||el===STATE.scrollContainer))return;
     STATE.scrollContainer=el;
     resetRuntimeCaches(false);
     bindScrollEvents();
-    updateScrollState();
     restoreScrollPosition();
+    updateScrollState();
     syncPrevUserDim();
     if(!STATE.routePending)refreshPanelsInteractive();
 }
@@ -4609,6 +4611,8 @@ function saveScrollPosition(force){
     if(!STATE.settings.restoreScrollPos||!STATE.scrollContainer||!STATE.scrollContainer.isConnected)return;
     /* 本次 href 尚未完成 restore 评估前禁止落盘，避免初始加载值覆盖已有记录 */
     if(STATE.lastRestoredHref!==location.href)return;
+    /* 容器刚切换、还没对新容器做过恢复评估：新容器初始位置（0）不能当成用户当前位置写回 */
+    if(STATE.restoredContainer!==STATE.scrollContainer)return;
     const now=Date.now();
     if(now<STATE.suppressSaveUntil)return;
     if(!force){
@@ -4948,7 +4952,6 @@ function bindSectionListDelegation(list){
                 e.stopPropagation();
                 if(STATE.collapsedGroups.has(it.starKey))STATE.collapsedGroups.delete(it.starKey);
                 else STATE.collapsedGroups.add(it.starKey);
-                btn.classList.toggle('collapsed');
                 applySectionCollapse(); applyGroupToggleState();
                 return;
             }
@@ -5554,25 +5557,38 @@ function applySectionCollapse(){
     const btn=document.getElementById('enh-nav-collapse-toggle');
     const list=document.getElementById('enh-nav-section-list');
     if(!btn||!list)return;
+    /* 有分组行时按折叠集合校正全局折叠态：所有分组都被折叠才算「全部折叠」，
+       这样单点某行分组箭头/分组一键按钮后，标题栏按钮的图标与文案不会和列表脱节 */
+    let anyGroup=false, allGroup=true;
+    for(const li of list.children){
+        const k=li.dataset&&li.dataset.groupKey; if(!k)continue;
+        anyGroup=true;
+        if(!STATE.collapsedGroups.has(k)){ allGroup=false; break; }
+    }
+    if(anyGroup)STATE.sectionCollapsed=allGroup;
     const collapsed=!!STATE.sectionCollapsed;
     const query=(STATE.sectionQuery||'').trim().toLowerCase();
     const collapseTitle=collapsed?t('expandSections'):t('collapseSections');
     btn.classList.toggle('collapsed',collapsed);
     btn.title=collapseTitle;
     btn.setAttribute('aria-label',collapseTitle);
-    /* 树形折叠：按祖先链隐藏；代码/表格锚点恒可见 */
+    /* 树形折叠：统一按 collapsedGroups 的祖先链隐藏（全局折叠 = 所有分组键都在集合里）；
+       分组箭头的 .collapsed 同处同步；代码/表格锚点恒可见 */
     Array.from(list.children).forEach(li=>{
         if(li.classList.contains('enh-nav-section-empty')||li.classList.contains('enh-nav-star-divider'))return;
         if(li.dataset.i18nKey==='noHeadings'){li.style.display='';return;}
+        const gk=li.dataset.groupKey;
+        if(gk){
+            const br=li.querySelector('.enh-nav-branch');
+            if(br)br.classList.toggle('collapsed',STATE.collapsedGroups.has(gk));
+        }
         if(query){
             li.style.display=li.textContent.toLowerCase().includes(query)?'block':'none';
             return;
         }
         if(li.dataset.kind&&li.dataset.kind!=='heading'){li.style.display='block';return;}
-        const level=parseInt(li.dataset.level||'1',10);
         const anc=li.dataset.ancestors?li.dataset.ancestors.split('\u0001'):[];
         if(anc.some(k=>STATE.collapsedGroups.has(k))){li.style.display='none';return;}
-        if(collapsed&&level>2){li.style.display='none';return;}
         li.style.display='block';
     });
     updateSectionEmptyState(list);
@@ -6390,7 +6406,15 @@ function attachEventListeners(){
     document.getElementById('enh-nav-settings-btn').addEventListener('click',()=>togglePanel('enh-nav-settings-panel'));
     document.getElementById('enh-nav-section-btn').addEventListener('click',()=>togglePanel('enh-nav-section-panel'));
     const collapseToggle=document.getElementById('enh-nav-collapse-toggle');
-    if(collapseToggle)collapseToggle.addEventListener('click',()=>{ STATE.sectionCollapsed=!STATE.sectionCollapsed; applySectionCollapse(); });
+    if(collapseToggle)collapseToggle.addEventListener('click',()=>{
+        /* 全部折叠 = 把当前列表所有分组键一起放进 collapsedGroups；再点清空。隐藏/箭头/按钮态统一由 applySectionCollapse 落 */
+        const list=document.getElementById('enh-nav-section-list');
+        const collapseNow=!STATE.sectionCollapsed;
+        STATE.collapsedGroups.clear();
+        if(collapseNow&&list)Array.from(list.querySelectorAll('li[data-group-key]')).forEach(li=>STATE.collapsedGroups.add(li.dataset.groupKey));
+        STATE.sectionCollapsed=collapseNow;
+        applySectionCollapse(); applyGroupToggleState();
+    });
     const groupToggle=document.getElementById('enh-nav-group-toggle');
     if(groupToggle)groupToggle.addEventListener('click',()=>{
         if(STATE.collapsedGroups.size>0){ STATE.collapsedGroups.clear(); }
@@ -6399,12 +6423,7 @@ function attachEventListeners(){
             if(list)Array.from(list.querySelectorAll('li[data-group-key]')).forEach(li=>STATE.collapsedGroups.add(li.dataset.groupKey));
         }
         STATE.lastActiveSectionIdx=-1;
-        /* chevron 的 .collapsed 只在渲染时写入，一键折叠/展开后需就地同步 */
-        const list=document.getElementById('enh-nav-section-list');
-        if(list)Array.from(list.querySelectorAll('li[data-group-key]')).forEach(li=>{
-            const br=li.querySelector('.enh-nav-branch');
-            if(br)br.classList.toggle('collapsed',STATE.collapsedGroups.has(li.dataset.groupKey));
-        });
+        /* 分组箭头与标题栏「全部折叠」按钮态都由 applySectionCollapse 按 collapsedGroups 统一同步 */
         applySectionCollapse(); updateActiveSectionHighlight(true); applyGroupToggleState();
     });
     const pinToggle=document.getElementById('enh-nav-section-pin');
@@ -6735,9 +6754,32 @@ function mdInlineNode(n, skipBlocks){
         if(!at)return inner;
         const href=(n.getAttribute('href')||'').trim();
         if(!href)return inner; /* 无 href 不输出 [text](<>)；有 href 用 <url> 包裹，含空格/括号不破坏 markdown */
+        /* AI Studio 的 grounding 引用/来源/搜索建议链接是 google 重定向（url?sa=E / search? / vertexaisearch），
+           站点原生复制会整条略去；这里返回哨兵，由 aiStudioPolishMd 连同两侧空方括号/整行来源项一起清掉 */
+        if(STATE.currentPlatform==='aistudio'&&mdIsAistudioGroundingHref(href))return '\uE001';
         return (m?m[1]:'')+'['+at+'](<'+href+'>)'+(m?m[3]:'');
     }
-    return inner;
+    /* 站点用样式而不是 <em>/<i> 表示斜体（如 AI Studio 的 ms-cmark-node）：按计算样式补 *…*；
+       父级同为斜体时不重复包一层 */
+    let out=inner;
+    if(out&&!/^\s*\*[\s\S]*\*\s*$/.test(out)){
+        try{
+            const fs=getComputedStyle(n).fontStyle;
+            if(fs==='italic'||fs==='oblique'){
+                const p=n.parentElement;
+                const ps=p?getComputedStyle(p).fontStyle:'normal';
+                if(ps!=='italic'&&ps!=='oblique')out=mdWrapInline(out,'*');
+            }
+        }catch(e){}
+    }
+    return out;
+}
+function mdIsAistudioGroundingHref(href){
+    if(!href)return false;
+    if(/^https?:\/\/vertexaisearch\.cloud\.google\.com\//i.test(href))return true;
+    if(/^https?:\/\/(?:www\.)?google\.[A-Za-z.]+\/url\?(?:[^#\s]*&)?sa=E(?:&|#|$)/i.test(href))return true;
+    if(/^https?:\/\/(?:www\.)?google\.[A-Za-z.]+\/search\?[^\s]*client=app-vertex-grounding/i.test(href))return true;
+    return false;
 }
 function mdInline(el, skipBlocks){
     let s='';
@@ -6883,7 +6925,18 @@ function mdTable(tbl){
     const cellsOf=tr=>mdTableCells(tr).map(td=>mdSingleLine(mdEscapeTablePipes(mdInline(td))).trim()||' ');
     /* 已知限制：markdown 表格语法强制表头，无表头表格会把首行当列名（best-effort 接受） */
     const head=cellsOf(rows[0]);
-    const lines=['| '+head.join(' | ')+' |','| '+head.map(()=>'---').join(' | ')+' |'];
+    /* 列对齐还原：读首行数据单元格（无数据行时读表头）的计算 text-align，输出 :--- / :---: / ---: / --- */
+    const alignRow=mdTableCells(rows.length>1?rows[1]:rows[0]);
+    const aligns=head.map((_,ci)=>{
+        const td=alignRow[ci];
+        if(!td)return '---';
+        let ta=''; try{ ta=(getComputedStyle(td).textAlign||'').toLowerCase(); }catch(e){}
+        if(ta==='center')return ':---:';
+        if(ta==='right'||ta==='end')return '---:';
+        if(ta==='left')return ':---';
+        return '---';
+    });
+    const lines=['| '+head.join(' | ')+' |','| '+aligns.join(' | ')+' |'];
     for(const tr of rows.slice(1))lines.push('| '+cellsOf(tr).join(' | ')+' |');
     return lines.join('\n')+'\n\n';
 }
@@ -7160,7 +7213,46 @@ function aiStudioContainerMd(container,turn){
             md=mdBlocks(cl,true).replace(/\n{3,}/g,'\n\n').trim();
         }catch(e){}
     }
-    return md.trim();
+    return aiStudioPolishMd(md.trim());
+}
+/* AI Studio DOM 导出后处理（对照站点原生「Copy as Markdown」实测输出）：
+   1) 清掉文件处理面板残留（Extracting / Generated File … / 纯 token 计数行）和 grounding 链接丢弃后留下的哨兵与空方括号；
+   2) 站点代码块把语言名渲染成独立一行（Js / Xml / Text），并回 ```lang 围栏 */
+const AISTUDIO_FENCE_LANGS={js:1,javascript:1,ts:1,typescript:1,python:1,py:1,json:1,xml:1,html:1,css:1,scss:1,less:1,sass:1,sql:1,bash:1,sh:1,shell:1,c:1,'c++':1,'c#':1,java:1,go:1,rust:1,ruby:1,php:1,swift:1,kotlin:1,yaml:1,yml:1,toml:1,markdown:1,md:1,text:1,plaintext:1,dockerfile:1,diff:1,graphql:1,svg:1,tsx:1,jsx:1,vue:1,perl:1,lua:1,scala:1,dart:1,powershell:1};
+function aiStudioPolishMd(md){
+    let s=String(md||'');
+    /* 行内引用：两侧方括号可能已被转义成 \[ \] */
+    s=s.replace(/\\?\[\uE001\\?\]/g,'');
+    const lines=s.split('\n'), out=[];
+    let fence=null; /* 当前所在代码围栏的标记串；null 表示在围栏外 */
+    for(let i=0;i<lines.length;i++){
+        const line=lines[i];
+        const fm=/^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+        if(fence){
+            out.push(line);
+            if(fm&&fm[1][0]===fence[0]&&fm[1].length>=fence.length&&!fm[2].trim())fence=null;
+            continue;
+        }
+        if(fm){ fence=fm[1]; out.push(line); continue; }
+        /* 语言标签被站点渲染成独立段落：并回紧随其后的无语言围栏 */
+        const lm=/^[ \t]*([A-Za-z][A-Za-z+#]{0,11})[ \t]*$/.exec(line);
+        if(lm&&i+2<lines.length&&!lines[i+1].trim()){
+            const nm=/^([ \t]*)(`{3,}|~{3,})[ \t]*$/.exec(lines[i+2]);
+            const low=lm[1].toLowerCase();
+            if(nm&&AISTUDIO_FENCE_LANGS[low]){
+                fence=nm[2];
+                out.push(nm[1]+nm[2]+low);
+                i+=2;
+                continue;
+            }
+        }
+        /* 文件处理面板残留 / 只剩 grounding 链接的整项（代码围栏内不碰） */
+        if(/^[ \t]*(?:[-*+]|\d+\.)?[ \t]*(?:\uE001[ \t]*)+$/.test(line))continue;
+        const t=line.trim().replace(/\\$/,'').trim(); /* mdBlocks 的硬换行会给行尾留一个 \ */
+        if(t&&(/^\d[\d,]*\s*tokens?$/i.test(t)||t==='Extracting'||/^Generated File\s+.+\.[A-Za-z0-9]+$/.test(t)))continue;
+        out.push(line);
+    }
+    return out.join('\n').replace(/\uE001/g,'').replace(/\n{3,}/g,'\n\n').trim();
 }
 function aiStudioFindRoleEl(turn,sel){
     if(!turn||!sel)return null;
@@ -7173,6 +7265,18 @@ function aiStudioFindRoleEl(turn,sel){
 }
 const AISTUDIO_USER_SEL='.chat-turn-container.user,.user-prompt-container,[data-turn-role="User" i]';
 const AISTUDIO_MODEL_SEL='.chat-turn-container.model,.model-prompt-container,[data-turn-role="Model" i]';
+/* 真实 AI Studio 外层 ms-chat-turn 自身挂 user-turn / model-turn 与 has-turn-container；
+   取不到角色时返回 null，由 aiStudioExtractTurnRecord 按内部容器兜底判定 */
+function aiStudioShellRole(turn){
+    if(!turn)return null;
+    const cl=turn.classList;
+    const dr=(turn.getAttribute&&turn.getAttribute('data-turn-role'))||'';
+    if(cl&&(cl.contains('user')||cl.contains('user-turn')))return 'user';
+    if(cl&&(cl.contains('model')||cl.contains('model-turn')))return 'model';
+    if(/^user$/i.test(dr))return 'user';
+    if(/^(model|assistant)$/i.test(dr))return 'model';
+    return null;
+}
 function aiStudioExtractTurnRecord(turn){
     const us=userMsgSelector(), as=aiMsgSelector();
     let userEl=null, modelEl=null;
@@ -7180,25 +7284,20 @@ function aiStudioExtractTurnRecord(turn){
         userEl=aiStudioFindRoleEl(turn,us)||aiStudioFindRoleEl(turn,AISTUDIO_USER_SEL);
         modelEl=aiStudioFindRoleEl(turn,as)||aiStudioFindRoleEl(turn,AISTUDIO_MODEL_SEL);
     }catch(e){ return null; }
-    /* 真实 AI Studio 外层 ms-chat-turn 自身挂 user-turn / model-turn 与 has-turn-container，
-       内层是 .chat-turn-container.render.user/.model（以及 .user-prompt-container/.model-prompt-container）；
-       querySelectorAll 不含自身，先认自身类名/角色属性，再按命中的容器消歧 */
-    let role=null;
-    const cl=turn.classList;
-    const dr=(turn.getAttribute&&turn.getAttribute('data-turn-role'))||'';
-    if(cl&&(cl.contains('user')||cl.contains('user-turn')))role='user';
-    else if(cl&&(cl.contains('model')||cl.contains('model-turn')))role='model';
-    else if(/^user$/i.test(dr))role='user';
-    else if(/^(model|assistant)$/i.test(dr))role='model';
-    else if(userEl&&!modelEl)role='user';
-    else if(modelEl&&!userEl)role='model';
-    else if(userEl&&modelEl){
-        try{
-            const hasU=!!turn.querySelector('.user-prompt-container');
-            const hasM=!!turn.querySelector('.model-prompt-container');
-            if(hasU&&!hasM)role='user';
-            else if(hasM&&!hasU)role='model';
-        }catch(e){}
+    /* 内层是 .chat-turn-container.render.user/.model（以及 .user-prompt-container/.model-prompt-container）；
+       先认外层壳自带的类名/角色属性，再按命中的内部容器消歧 */
+    let role=aiStudioShellRole(turn);
+    if(!role){
+        if(userEl&&!modelEl)role='user';
+        else if(modelEl&&!userEl)role='model';
+        else if(userEl&&modelEl){
+            try{
+                const hasU=!!turn.querySelector('.user-prompt-container');
+                const hasM=!!turn.querySelector('.model-prompt-container');
+                if(hasU&&!hasM)role='user';
+                else if(hasM&&!hasU)role='model';
+            }catch(e){}
+        }
     }
     if(role==='user'){
         const md=aiStudioContainerMd(userEl||turn,turn);
@@ -7223,35 +7322,150 @@ async function aiStudioCaptureTurn(turn,timeoutMs){
     }
     return aiStudioExtractTurnRecord(turn);
 }
-async function collectAistudioMarkdown(c){
-    const turns=aiStudioTurns(c);
-    if(!turns.length)return null;
-    const total=turns.length;
-    const originalScrollTop=c.scrollTop, originalBehavior=c.style.scrollBehavior;
-    const records=new Array(total).fill(null);
-    let missing=0;
-    try{
-        c.style.scrollBehavior='auto';
-        for(let i=0;i<total;i++){
-            showTrueTopStatus(t('toastMdLoading').replace('{i}',String(i+1)).replace('{n}',String(total)));
-            records[i]=await aiStudioCaptureTurn(turns[i],1800);
-            await aiStudioSleep(0);
-        }
-        /* 慢挂载补抓：首轮没等到内容的 turn 用更长超时再滚两次 */
-        for(let i=0;i<total;i++){
-            if(records[i]&&records[i].md)continue;
-            showTrueTopStatus(t('toastMdLoading').replace('{i}',String(i+1)).replace('{n}',String(total)));
-            aiStudioScrollTurn(turns[i],'center');
-            await aiStudioWaitTurnMounted(turns[i],5000);
-            if(aiStudioTurnMounted(turns[i]))records[i]=aiStudioExtractTurnRecord(turns[i]);
-        }
-    }finally{
-        try{ c.style.scrollBehavior=originalBehavior; }catch(e){}
-        try{ c.scrollTop=originalScrollTop; c.dispatchEvent(new Event('scroll',{bubbles:true})); }catch(e){}
-        hideTrueTopStatus();
+/* AI Studio 顶栏菜单自带的「Copy as Markdown」一次点击即可拿到整段对话文本，
+   但站点这份输出有时完整、有时缺模型回复（只剩用户与工具段）。这里只把它当快速通道：
+   截获文本后按角色标题行切块并与外层 ms-chat-turn 壳逐位核对，完整才直接采用；
+   结构对得上但有缺块时只滚动补抓缺的轮次；对不上/拿不到则照旧逐轮滚动抓取。 */
+function aiStudioFindMoreActionsBtns(){
+    const out=[];
+    const add=el=>{ if(el&&out.indexOf(el)<0&&!el.closest(OWN_UI_SEL))out.push(el); };
+    document.querySelectorAll('button[aria-label],[role="button"][aria-label]').forEach(el=>{
+        const lab=(el.getAttribute('aria-label')||'').trim();
+        if(/^(view more actions|more actions|more options|更多操作|更多选项|查看更多操作)$/i.test(lab))add(el);
+    });
+    if(!out.length){
+        document.querySelectorAll('button[aria-label]').forEach(el=>{
+            if(/more actions|更多操作|查看更多/i.test(el.getAttribute('aria-label')||''))add(el);
+        });
     }
+    return out.filter(el=>el.getClientRects&&el.getClientRects().length);
+}
+function aiStudioFindCopyMdItem(){
+    for(const el of document.querySelectorAll('[role="menuitem"],button,[mat-menu-item],a')){
+        if(el.closest(OWN_UI_SEL))continue;
+        if(el.getClientRects&&!el.getClientRects().length)continue;
+        const txt=((el.textContent||'')+' '+(el.getAttribute('aria-label')||'')).replace(/\s+/g,' ').trim();
+        if(!txt||txt.length>80)continue;
+        if(/copy\s+as\s+markdown|copy\s+as\s+md\b|复制为\s*markdown|复制成\s*markdown|以\s*markdown.*复制/i.test(txt))return el;
+    }
+    return null;
+}
+function aiStudioClickEl(el){
+    try{ el.scrollIntoView({block:'nearest',behavior:'instant'}); }catch(e){}
+    try{ el.click(); }catch(e){}
+}
+/* 不读系统剪贴板（需要焦点与权限）：临时包一层 clipboard.writeText，并监听 copy 事件兜底 execCommand 路径 */
+async function aiStudioNativeCopyMarkdown(){
+    const btns=aiStudioFindMoreActionsBtns();
+    if(!btns.length)return null;
+    const W=(typeof unsafeWindow!=='undefined'&&unsafeWindow)||window;
+    let captured='';
+    const grab=t=>{ t=String(t||''); if(t.trim().length>captured.trim().length)captured=t; };
+    const clip=W&&W.navigator&&W.navigator.clipboard;
+    const origWrite=clip&&clip.writeText;
+    if(clip&&typeof origWrite==='function'){
+        const wrapped=function(text){ grab(text); return origWrite.apply(this,arguments); };
+        try{ clip.writeText=wrapped; }catch(e){}
+        try{ if(clip.writeText!==wrapped)Object.defineProperty(clip,'writeText',{value:wrapped,configurable:true,writable:true}); }catch(e){}
+    }
+    const onCopy=e=>{
+        try{
+            const t=e.target, ae=document.activeElement;
+            if(t&&typeof t.value==='string'&&t.value)grab(t.value);
+            if(ae&&ae!==t&&typeof ae.value==='string'&&ae.value)grab(ae.value);
+            if(e.clipboardData){ const d=e.clipboardData.getData('text/plain'); if(d)grab(d); }
+        }catch(err){}
+    };
+    document.addEventListener('copy',onCopy,true);
+    const closeMenu=()=>{
+        try{
+            const ev=()=>new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true});
+            (document.activeElement||document.body||document).dispatchEvent(ev());
+            document.dispatchEvent(ev());
+        }catch(e){}
+    };
+    try{
+        for(const btn of btns.slice(0,3)){
+            if(captured.trim())break;
+            aiStudioClickEl(btn);
+            let item=null;
+            const waitItem=Date.now()+700;
+            while(Date.now()<waitItem){
+                item=aiStudioFindCopyMdItem();
+                if(item)break;
+                await aiStudioSleep(60);
+            }
+            if(!item){ closeMenu(); continue; }
+            aiStudioClickEl(item);
+            const waitText=Date.now()+1200;
+            while(Date.now()<waitText&&!captured.trim())await aiStudioSleep(50);
+            if(!captured.trim())closeMenu();
+        }
+        return captured.trim()||null;
+    }finally{
+        document.removeEventListener('copy',onCopy,true);
+        if(clip&&origWrite){ try{ clip.writeText=origWrite; }catch(e){} }
+    }
+}
+/* 只认「角色标题行」：可带 Markdown 标题/加粗外壳，角色词后必须紧跟冒号或整行结束
+   （冒号后同一行允许带正文），避免正文里以「用户/模型/AI」开头的句子被误切成新块 */
+/* AI Studio 自带「Copy as Markdown」用 `## You` / `## AI Studio` 作角色标题（见真实导出样本）；
+   这里同时兼容常见中英文标题，最长标签优先匹配。只有标题行/加粗行才允许同行带正文，
+   普通正文行（如 `prompt: '...'`）只认「整行只有角色词」，避免内容被误切块 */
+const AISTUDIO_ROLE_LABELS={'ai studio':'model',assistant:'model',model:'model',function:'tool',我的提问:'user',prompt:'user',human:'user',gemini:'model',system:'system',用户:'user',提问:'user',模型:'model',助手:'model',回答:'model',回复:'model',工具:'tool',you:'user',user:'user',tool:'tool',ai:'model'};
+const AISTUDIO_ROLE_LABEL_KEYS=Object.keys(AISTUDIO_ROLE_LABELS).sort((a,b)=>b.length-a.length);
+function aiStudioNativeRoleLine(line){
+    const raw=String(line||'').trim();
+    if(!raw||raw.length>240)return null;
+    const isHeading=/^#{1,6}[ \t]+/.test(raw);
+    const isBold=/^(?:\*\*|__)[^*_]{1,40}(?:\*\*|__)[ \t]*[:：]?[ \t]*$/.test(raw);
+    let core=raw.replace(/^#{1,6}[ \t]+/,'').replace(/\*\*|__/g,'').trim();
+    core=core.replace(/[ \t]*[（(][^（()）]{0,24}[）)]$/,'').trim();
+    const low=core.toLowerCase();
+    for(const lab of AISTUDIO_ROLE_LABEL_KEYS){
+        if(low.indexOf(lab)!==0)continue;
+        const tailRaw=core.slice(lab.length);
+        if(tailRaw&&!/^[ \t]*[:：]/.test(tailRaw))continue;
+        const rest=tailRaw.replace(/^[ \t]*[:：]?[ \t]*/,'').trim();
+        if(!isHeading&&!isBold&&rest)continue;
+        return {role:AISTUDIO_ROLE_LABELS[lab], rest};
+    }
+    return null;
+}
+function aiStudioParseNativeMarkdown(text){
+    const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');
     const blocks=[];
-    let pendingUsers=[], pendingThoughts=[];
+    let cur=null;
+    for(const ln of lines){
+        const rl=aiStudioNativeRoleLine(ln);
+        if(rl){
+            cur={role:rl.role, body:rl.rest?[rl.rest]:[]};
+            blocks.push(cur);
+        }else if(cur){
+            cur.body.push(ln);
+        }
+    }
+    /* 去掉块与块之间的 Markdown 分隔线（站点复制用 --- 隔开各轮） */
+    return blocks.map(b=>({role:b.role, md:b.body.join('\n').replace(/\n{3,}/g,'\n\n').trim().replace(/\n+---[ \t]*$/,'').trim()}));
+}
+/* 角色块数量、顺序与外层 ms-chat-turn 壳逐位一致才映射；空块说明站点这份复制缺了该轮内容，
+   records 留 null 交给逐轮补抓；结构对不上返回 null，整份弃用 */
+function aiStudioNativeToRecords(blocks, shellRoles){
+    if(!blocks||!shellRoles||blocks.length!==shellRoles.length)return null;
+    const records=new Array(blocks.length).fill(null);
+    let complete=true;
+    for(let i=0;i<blocks.length;i++){
+        const b=blocks[i], sr=shellRoles[i];
+        if(b.role!=='user'&&b.role!=='model')return null;
+        if(sr&&sr!==b.role)return null;
+        if(!b.md){ complete=false; continue; }
+        records[i]=b.role==='user'?{role:'user',md:b.md}:{role:'model',thoughtOnly:false,md:b.md};
+    }
+    return {records,complete};
+}
+function aiStudioRecordsToText(records){
+    const blocks=[];
+    let missing=0, pendingUsers=[], pendingThoughts=[];
     const flushUser=()=>{
         const md=pendingUsers.filter(Boolean).join('\n\n').trim();
         pendingUsers=[];
@@ -7261,7 +7475,7 @@ async function collectAistudioMarkdown(c){
         md=String(md||'').trim();
         if(md)blocks.push('**'+t('mdLabelAI')+'**\n\n'+md);
     };
-    for(let i=0;i<total;i++){
+    for(let i=0;i<records.length;i++){
         const r=records[i];
         if(!r){ missing++; continue; }
         if(r.role==='user'){
@@ -7279,9 +7493,78 @@ async function collectAistudioMarkdown(c){
     }
     flushUser();
     if(pendingThoughts.length)flushAssistant(pendingThoughts.join('\n\n'));
-    const text=blocks.join('\n\n').trim();
-    if(!text)return null;
-    return {text,md:true,missing};
+    return {text:blocks.join('\n\n').trim(), missing};
+}
+async function collectAistudioMarkdown(c){
+    const turns=aiStudioTurns(c);
+    if(!turns.length)return null;
+    const total=turns.length;
+    const originalScrollTop=c.scrollTop, originalBehavior=c.style.scrollBehavior;
+    const records=new Array(total).fill(null);
+    /* 快速通道：先试站点自带「Copy as Markdown」，完整时不再滚动 */
+    let nativeFull=false;
+    try{
+        showTrueTopStatus(t('toastMdNative'));
+        const nativeText=await aiStudioNativeCopyMarkdown();
+        if(nativeText){
+            const mapped=aiStudioNativeToRecords(aiStudioParseNativeMarkdown(nativeText),turns.map(aiStudioShellRole));
+            if(mapped){
+                for(let i=0;i<total;i++){ if(mapped.records[i])records[i]=mapped.records[i]; }
+                nativeFull=mapped.complete;
+            }
+        }
+    }catch(e){
+        if(e&&e.exportCancelled){ hideTrueTopStatus(); throw e; }
+    }
+    if(!nativeFull){
+        try{
+            c.style.scrollBehavior='auto';
+            for(let i=0;i<total;i++){
+                if(records[i]&&records[i].md)continue;
+                showTrueTopStatus(t('toastMdLoading').replace('{i}',String(i+1)).replace('{n}',String(total)));
+                records[i]=await aiStudioCaptureTurn(turns[i],1800);
+                await aiStudioSleep(0);
+            }
+            /* 慢挂载补抓：只处理仍没拿到内容的轮次。从最后一个缺失轮次往回补，
+               用独立的「补抓 k/m」计数——沿用主进度 (i+1)/total 会从 1 重新计数，看起来像从头重新加载 */
+            const retry=[];
+            for(let i=0;i<total;i++){ if(!(records[i]&&records[i].md))retry.push(i); }
+            for(let k=0;k<retry.length;k++){
+                const i=retry[retry.length-1-k];
+                let turn=turns[i];
+                if(!turn||!turn.isConnected){
+                    /* 滚动中站点可能换掉旧的 ms-chat-turn 壳：按同序 live 列表重取；仍取不到就跳过，不空等超时 */
+                    const live=aiStudioTurns(c);
+                    if(live.length===total)turn=live[i];
+                }
+                if(!turn||!turn.isConnected)continue;
+                showTrueTopStatus(t('toastMdLoadingRetry').replace('{i}',String(k+1)).replace('{n}',String(retry.length)));
+                if(!aiStudioTurnMounted(turn)){
+                    aiStudioScrollTurn(turn,'center');
+                    await aiStudioWaitTurnMounted(turn,5000);
+                }
+                if(!aiStudioTurnMounted(turn)){
+                    /* 第二轮机会：壳可能又被站点换掉，按 live 列表重取后贴顶再滚一次 */
+                    const live=aiStudioTurns(c);
+                    if(live.length===total&&live[i]&&live[i].isConnected)turn=live[i];
+                    if(turn&&turn.isConnected){
+                        aiStudioScrollTurn(turn,'start');
+                        await aiStudioWaitTurnMounted(turn,2500);
+                    }
+                }
+                if(aiStudioTurnMounted(turn))records[i]=aiStudioExtractTurnRecord(turn);
+            }
+        }finally{
+            try{ c.style.scrollBehavior=originalBehavior; }catch(e){}
+            try{ c.scrollTop=originalScrollTop; c.dispatchEvent(new Event('scroll',{bubbles:true})); }catch(e){}
+            hideTrueTopStatus();
+        }
+    }else{
+        hideTrueTopStatus();
+    }
+    const out=aiStudioRecordsToText(records);
+    if(!out.text)return null;
+    return {text:out.text,md:true,missing:out.missing};
 }
 /* 其他虚拟列表/懒加载平台的导出收集（参考 Ophel Atlas 的纯 DOM 方案）。
    - ChatGPT：外层 turn 壳常驻，离屏消息不挂载 → 逐壳 scrollIntoView + 等待挂载 + 补抓；
